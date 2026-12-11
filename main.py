@@ -55,6 +55,7 @@ ADD_BUY = 15 * SOL // 100  # pyramid clip (0.15)
 MIN_BUY = 12 * SOL // 1000  # smallest clip worth its fees (0.012)
 BUY_SLIP_BPS = 1500
 SELL_SLIP_BPS = 10_000
+CURVE_FEE_BPS = 125        # protocol + creator fee taken on a curve sell
 
 # --- exits ------------------------------------------------------------------
 TAKE_PROFIT = 0.35         # sell whole position at +35% over cost
@@ -155,7 +156,14 @@ def sell_value(curve, tokens):
     if tokens <= 0 or curve.virtual_token_reserves <= 0:
         return 0
     gross = tokens * curve.virtual_quote_reserves // (curve.virtual_token_reserves + tokens)
-    return gross * (10_000 - 125) // 10_000
+    return gross * (10_000 - CURVE_FEE_BPS) // 10_000
+
+
+def has_pending(state, mint, side=None):
+    """True when an order for `mint` (optionally only `side`) is in flight."""
+    return any(p.order["mint"] == mint
+               and (side is None or p.order["side"] == side)
+               for p in state.pending.values())
 
 
 def feed(state, batch):
@@ -275,8 +283,7 @@ def on_batch(state, batch):
     for mint in list(state.positions):
         if not room():
             break
-        if any(p.order["side"] == "sell" and p.order["mint"] == mint
-               for p in state.pending.values()):
+        if has_pending(state, mint, "sell"):
             continue  # an exit is already in flight for this position
         if exit_reason(state, mint, slot) is None:
             continue
@@ -296,7 +303,7 @@ def on_batch(state, batch):
             continue
         if spent.get(mint, 0) >= STAKE:
             continue
-        if any(p.order["mint"] == mint for p in state.pending.values()):
+        if has_pending(state, mint):
             continue
         curve = state.curves.get(mint)
         if curve is None or curve.complete:
@@ -333,7 +340,7 @@ def on_batch(state, batch):
             continue
         if slot < cooldown_until.get(mint, 0):
             continue
-        if any(p.order["mint"] == mint for p in state.pending.values()):
+        if has_pending(state, mint):
             continue
         net = entry_signal(state, mint, slot)
         if net is not None:
@@ -385,5 +392,20 @@ def on_batch(state, batch):
     return orders
 
 
+def validate_params():
+    """Fail fast if the tuning constants are ever edited into nonsense."""
+    assert 0 < MIN_RQ < MAX_RQ
+    assert 0 < MIN_BUY <= FIRST_BUY <= STAKE
+    assert 0 < ADD_BUY <= STAKE
+    assert 0.0 < MIN_BUY_SHARE < 1.0
+    assert 0.0 < MAX_BUYER_SHARE < 1.0
+    assert MAX_RUNUP > 1.0 and 0.0 < NEAR_HIGH <= 1.0
+    assert STOP_LOSS < 0.0 < TRAIL_ARM < TAKE_PROFIT
+    assert 0.0 < TRAIL_DROP < 1.0
+    assert WINDOW > FADE_WINDOW > 0 and MAX_HOLD > 0
+    assert PACE_COINS > 0 and PACE_SPAN > PACE_START_SLOT > 0
+
+
 if __name__ == "__main__":
+    validate_params()
     makefun_bot.run(on_batch)
